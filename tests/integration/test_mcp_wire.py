@@ -28,7 +28,7 @@ def test_streamable_http_wire(tmp_path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = build_server({}, {}, SnapshotCache(store, tmp_path / "cache"), host="127.0.0.1", port=port)
+    server = build_server({}, {}, SnapshotCache(store, tmp_path / "cache", content="source"), host="127.0.0.1", port=port)
     threading.Thread(
         target=lambda: server.run(transport="streamable-http", host="127.0.0.1", port=port), daemon=True
     ).start()

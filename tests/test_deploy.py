@@ -128,6 +128,7 @@ def test_tool_mounts_cluster_secret_with_items(agent):
     (c,) = pod["containers"]
     env = {e["name"]: e.get("value") for e in c["env"]}
     assert env["SNAPSHOT_TOOL_CLUSTERS"] == "/etc/snapshotkit/clusters/clusters.yaml"
+    assert env["SNAPSHOT_CONTENT"] == "pack"
     vol = [v for v in pod["volumes"] if v["name"] == "clusters"][0]
     assert vol["secret"]["secretName"] == "snapshot-clusters"
     paths = {i["path"] for i in vol["secret"]["items"]}
@@ -323,39 +324,69 @@ def test_writer_policy_template_allows_only_put_object():
     actions = {a for s in stmts for a in s["Action"]}
     assert actions == {"s3:PutObject"}
     resources = {r for s in stmts for r in s["Resource"]}
-    assert any(r.endswith("code-snapshots/snapshots/PROJECT/*") for r in resources)
-    assert any(r.endswith("code-snapshots/index/*") for r in resources)
+    assert any(r.endswith("BUCKET/snapshots/PROJECT/*") for r in resources)
+    assert any(r.endswith("BUCKET/index/*") for r in resources)
     assert len(resources) == 2
 
 
 def test_reader_policy_is_read_only():
-    stmts = _statements(POLICIES / "tool-reader.json")
+    stmts = _statements(POLICIES / "tool-reader.template.json")
     actions = {a for s in stmts for a in s["Action"]}
     assert actions == {"s3:GetObject", "s3:ListBucket"}
     assert all(s["Effect"] == "Allow" for s in stmts)
 
 
 def test_retention_policy_has_delete_but_no_put():
-    actions = {a for s in _statements(POLICIES / "retention-admin.json") for a in s["Action"]}
+    actions = {a for s in _statements(POLICIES / "retention-admin.template.json") for a in s["Action"]}
     assert "s3:DeleteObject" in actions
     assert "s3:PutObject" not in actions
 
 
-def _make(name: str):
+def _make(*args: str, script: str = "make-writer-policy.sh"):
     return subprocess.run(
-        ["bash", str(DEPLOY / "store" / "make-writer-policy.sh"), name],
+        ["bash", str(DEPLOY / "store" / script), *args],
         capture_output=True,
         text=True,
     )
 
 
+def _resources(stdout: str) -> set[str]:
+    doc = json.loads(stdout)
+    return {x for s in doc["Statement"] for x in s["Resource"]}
+
+
 def test_make_writer_policy_substitutes_project():
     r = _make("orders-api")
     assert r.returncode == 0, r.stderr
-    doc = json.loads(r.stdout)
-    resources = {x for s in doc["Statement"] for x in s["Resource"]}
-    assert any(x.endswith("code-snapshots/snapshots/orders-api/*") for x in resources)
-    assert "PROJECT" not in r.stdout
+    assert any(x.endswith(":::support-packs/snapshots/orders-api/*") for x in _resources(r.stdout))
+    assert "PROJECT" not in r.stdout and "BUCKET" not in r.stdout
+
+
+def test_make_writer_policy_source_bucket():
+    r = _make("orders-api", "code-snapshots")
+    assert r.returncode == 0, r.stderr
+    assert all(":::code-snapshots/" in x for x in _resources(r.stdout))
+
+
+@pytest.mark.parametrize("role", ["tool-reader", "retention-admin"])
+def test_make_policy_defaults_to_pack_bucket(role):
+    r = _make(role, script="make-policy.sh")
+    assert r.returncode == 0, r.stderr
+    resources = _resources(r.stdout)
+    assert resources == {"arn:aws:s3:::support-packs", "arn:aws:s3:::support-packs/*"}
+    r = _make(role, "code-snapshots", script="make-policy.sh")
+    assert all(":::code-snapshots" in x for x in _resources(r.stdout))
+
+
+@pytest.mark.parametrize("args", [["pipeline-writer"], ["tool-reader", "Bad_Bucket"], [], ["tool-reader", "a", "b"]])
+def test_make_policy_rejects_bad_input(args):
+    r = _make(*args, script="make-policy.sh")
+    assert r.returncode != 0 and r.stdout == ""
+
+
+def test_make_writer_policy_rejects_bad_bucket():
+    r = _make("orders-api", "../x")
+    assert r.returncode != 0 and r.stdout == ""
 
 
 @pytest.mark.parametrize("bad", ["Orders", "a/b", "../x", "-a", "", "a b", "x" * 101, 'a"b'])

@@ -1,12 +1,17 @@
 # snapshotkit
 
-History-free, secret-scanned source snapshots for an AI agent in an air-gapped
-Kubernetes environment. A CI step (Azure DevOps or GitLab) exports the exact tree that
-produced a container image, with no `.git`, commit SHA, author data or timestamps, scans
-those exact bytes with gitleaks, and only then uploads it to an S3-compatible store keyed
-by the image digest. An MCP tool lets the existing agent look up which digest runs in
-production and browse that snapshot, without the agent ever holding source-control
-credentials or network access to them.
+Release knowledge for an AI agent in an air-gapped Kubernetes environment, matched to the
+exact image running in production. A CI step (Azure DevOps or GitLab) publishes a
+**support pack** for each image: the documents a repository lists in `support-pack.yml`
+(error catalog, API spec, config reference, release notes, runbooks) plus an optional
+SBOM, and never source code. The pack is scanned with gitleaks and uploaded to an
+S3-compatible store keyed by the image digest. An MCP tool lets the existing agent look
+up which digest runs in production and read that release's pack, without the agent ever
+holding source-control credentials or network access to them.
+
+Publishing the **source code** instead (a history-free tree with no `.git`, commit SHA,
+author data or timestamps) is still available as an option, off by default: see
+[Support packs and code snapshots](#support-packs-and-code-snapshots).
 
 ## Architecture
 
@@ -18,12 +23,67 @@ Its source is `docs/architecture/snapshotkit.architecture.json`; see `CLAUDE.md`
 
 | Component | Where | What it does |
 | --- | --- | --- |
-| Publisher CLI and image | `src/snapshotkit/publish.py`, `alias.py`, `docker/Dockerfile` (`publisher` target) | `snapshot-publish` exports, scans and uploads; `snapshot-alias` adds a digest alias. Exit codes: 0 ok, 10 secrets, 11 export refused, 1 error |
+| Publisher CLI and image | `src/snapshotkit/publish.py`, `pack.py`, `alias.py`, `docker/Dockerfile` (`publisher` target) | `snapshot-publish` exports, builds the pack (or keeps the source tree), scans and uploads; `snapshot-alias` adds a digest alias. Exit codes: 0 ok, 10 secrets, 11 export refused, 12 pack refused, 1 error |
 | Pipeline templates | `templates/azure-devops/`, `templates/gitlab/`, `templates/examples/` | Non-blocking publish job/step for each CI system |
-| Store | `deploy/store/` | Bucket layout, writer / reader / retention-admin policies (`make-writer-policy.sh`) |
-| MCP tool | `src/snapshotkit/mcp_server.py`, `docker/Dockerfile` (`tool` target) | `find_deployed_version`, `get_snapshot`, `list_files`, `read_file`, `search_code` over streamable HTTP on port 8080 |
+| Store | `deploy/store/` | Bucket layout, writer / reader / retention-admin policies (`make-writer-policy.sh`, `make-policy.sh`) |
+| MCP tool | `src/snapshotkit/mcp_server.py`, `docker/Dockerfile` (`tool` target) | Pack mode (default): `find_deployed_version`, `get_pack`, `list_docs`, `read_doc`, `search_docs`. Source mode: `get_snapshot`, `list_files`, `read_file`, `search_code` instead. Streamable HTTP on port 8080 |
 | Retention | `src/snapshotkit/retention.py` | Daily job: keep if deployed, among the 20 newest, or under 90 days old |
 | Manifests | `deploy/agent-cluster/`, `deploy/prod-cluster-rbac/` | Kustomize for the agent cluster (tool, retention, NetworkPolicies) and read-only RBAC on production clusters |
+
+## Support packs and code snapshots
+
+| | Support pack (default) | Code snapshot (option) |
+|---|---|---|
+| What is published | Documents listed in `support-pack.yml`, plus an optional SBOM | The whole history-free source tree |
+| Publisher | `snapshot-publish` (`--content pack`) | `snapshot-publish --content source` |
+| Bucket | `support-packs` | `code-snapshots` |
+| Agent tools | `get_pack`, `list_docs`, `read_doc`, `search_docs` | `get_snapshot`, `list_files`, `read_file`, `search_code` |
+| Tool setting | `SNAPSHOT_CONTENT=pack` | `SNAPSHOT_CONTENT=source` |
+
+Use packs where the agent may not read code. Each repository adds a `support-pack.yml` at
+its root listing what goes in:
+
+```yaml
+include:
+  - docs/support/        # a folder: everything under it
+  - api/openapi.yaml     # one file
+  - runbooks/*.md        # a glob; * also matches across folders
+```
+
+What the agent can answer depends on what the team puts there. A useful pack has:
+
+| Document | Lets the agent answer |
+|---|---|
+| Error and log message catalog (message, meaning, likely cause, what L1 does) | What an error means and what to do next |
+| API spec (OpenAPI) | Which call fails, and when |
+| Config reference (settings, defaults, valid values) | Whether a setting is wrong |
+| Release notes or changelog | What changed in this version |
+| Runbooks and known issues | How to recover |
+| SBOM (generated, see below) | Which library versions run |
+
+**A pack cannot contain code.** Every included file must be UTF-8 text with one of these
+extensions: `.md`, `.markdown`, `.txt`, `.rst`, `.adoc`, `.yaml`, `.yml`, `.json`, `.csv`
+(at most 5 MB each). A source file, binary, symlink or anything else matched by
+`support-pack.yml` refuses the whole pack (exit 12) instead of being dropped, so a mistake
+is visible in the pipeline. A missing `support-pack.yml`, or one that matches nothing, is
+also exit 12. The list is fixed in `src/snapshotkit/pack.py`, not per repository. The
+pack still goes through the same export (denylist, no history) and gitleaks scan as code.
+
+**SBOM.** If the pipeline produces an SBOM (CycloneDX or SPDX JSON, e.g. with
+`syft <image>@<digest> -o cyclonedx-json=sbom.cdx.json`), pass it with `--sbom` and it is
+added to the pack as `sbom.json`. In the templates: `SNAPSHOT_SBOM_FILE` (GitLab) or
+`sbomArtifact` / `sbomFile` (Azure DevOps). The examples show where to generate it.
+
+**Separate buckets.** Packs and code snapshots go to different buckets, so the agent's
+read-only store user can be limited to `support-packs` and can never read code. The tool
+also checks each manifest's `content` field and treats a source snapshot as not found in
+pack mode. Snapshots published by v0.1.0 have no `content` field and count as source.
+
+**Turning code snapshots on.** Only where the agent is allowed to read code: set
+`content: source` (Azure DevOps template) or `SNAPSHOT_CONTENT: source` (GitLab), create
+the `code-snapshots` bucket and its policies (`make-writer-policy.sh <project>
+code-snapshots`, `make-policy.sh tool-reader code-snapshots`), and run `snapshot-mcp` with
+`SNAPSHOT_CONTENT=source` and `SNAPSHOT_STORE_BUCKET=code-snapshots`.
 
 ## Image tags and digests
 
@@ -51,8 +111,9 @@ snapshotkit uses both:
   tag (`--image-tag`) to `snapshot-publish`. The snapshot is filed under the digest; the
   tag goes into an index and the snapshot manifest, so you can still find it by version.
 - **Cluster:** `find_deployed_version` reads the digest from each pod's `imageID` and
-  `get_snapshot` fetches the snapshot for that digest, so the agent always reads the code
-  that is really running. The returned manifest shows both the tag and the digest.
+  `get_pack` (or `get_snapshot` in source mode) fetches what was published for that
+  digest, so the agent always reads the release that is really running. The returned
+  manifest shows both the tag and the digest.
 - **Multi-arch images:** a push creates one index digest plus one digest per platform
   (amd64, arm64), and a pod may report either depending on the container runtime. The
   publisher records the per-platform digests as aliases (`--alias-digest`,
@@ -121,16 +182,16 @@ per-platform digests are recorded as aliases. Both examples use Docker-in-Docker
 
 ## Snapshot store layout
 
-The store (MinIO or another S3-compatible bucket, `code-snapshots` by default) holds one
-folder per project. Each published image adds a source archive named after its digest, plus
-a small details file that records the version (tag). For one release of `my-service` tagged
-`1.4.2`:
+The store (MinIO or another S3-compatible store) holds one folder per project, in the
+`support-packs` bucket for packs or `code-snapshots` for code. Both use the same layout.
+Each published image adds an archive named after its digest, plus a small details file that
+records the version (tag). For one release of `my-service` tagged `1.4.2`:
 
 ```
 snapshots/
   my-service/                          ← folder = project
-    sha256-ab12….tar.gz                ← the source code (file name = digest)
-    sha256-ab12….json                  ← details: tag 1.4.2, digest, pipeline link, scan result
+    sha256-ab12….tar.gz                ← the pack or code (file name = digest)
+    sha256-ab12….json                  ← details: tag 1.4.2, digest, content, scan result
 index/
   digest/sha256-ab12….json             ← "this digest → my-service snapshot"
   tag/registry.internal/my-service/
@@ -139,8 +200,9 @@ index/
 
 - **Folder = project; file name = digest.** The `:` in the digest becomes `-`, because `:`
   is not safe in object names (`sha256:ab12…` → `sha256-ab12…`).
-- **The archive is a `.tar.gz`** of the files of one commit: no `.git`, history, authors,
-  commit SHA or timestamps.
+- **The archive is a `.tar.gz`** of files from one commit: the pack's documents, or the
+  whole source tree for a code snapshot. Never `.git`, history, authors, commit SHA or
+  timestamps.
 - **The version is not in the file name.** The tag is recorded in the `.json` details file
   and in `index/tag/…`, so you can look a snapshot up by version as well as by digest.
 - **Two ways in.** By what is running: pod digest → `index/digest/…` → snapshot. By version:
@@ -152,8 +214,9 @@ index/
   `snapshots/<project>/` folder and `index/`; `snapshot-mcp` can only read; only the
   retention job deletes.
 
-The keys are defined in `src/snapshotkit/store.py`; the policies are in
-`deploy/store/policies/`.
+The keys are defined in `src/snapshotkit/store.py`; the policy templates are in
+`deploy/store/policies/` (print them with `deploy/store/make-writer-policy.sh` and
+`deploy/store/make-policy.sh`).
 
 ## Development quickstart
 

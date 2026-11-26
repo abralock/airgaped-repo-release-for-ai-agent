@@ -32,7 +32,7 @@ def cache(tmp_path, cache_root):
         digest_index_key(DIGEST),
         json.dumps({"project": "proj", "snapshot_digest": DIGEST}).encode(),
     )
-    return SnapshotCache(store, cache_root)
+    return SnapshotCache(store, cache_root, content="source")
 
 
 @pytest.fixture
@@ -158,3 +158,67 @@ def test_cache_budget_from_env(monkeypatch, tmp_path):
     assert cache.max_bytes == 4 * 1024**3 and cache.root == tmp_path / "c"
     monkeypatch.setenv("SNAPSHOT_CACHE_MAX_BYTES", "12345")
     assert mcp_server.cache_from_env(InMemoryStore()).max_bytes == 12345
+
+
+# ---------- pack mode (the default) ----------
+
+PACK_MSG = "No support pack available for this version."
+
+
+@pytest.fixture
+def pack_cache(tmp_path):
+    store = InMemoryStore()
+    tar = tmp_path / "p.tar.gz"
+    write_normalized_targz([Entry("docs/errors.md", 0o644, b"E42: disk full\n")], tar)
+    store.put(snapshot_key("proj", DIGEST), tar.read_bytes())
+    store.put(manifest_key("proj", DIGEST), json.dumps({"project": "proj", "content": "pack"}).encode())
+    store.put(
+        digest_index_key(DIGEST),
+        json.dumps({"project": "proj", "snapshot_digest": DIGEST}).encode(),
+    )
+    return SnapshotCache(store, tmp_path / "pcache")
+
+
+def test_pack_tools_registered(readers, pack_cache):
+    server = build_server(*readers, pack_cache)
+    assert server.name == "support-packs"
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert set(tools) == {"find_deployed_version", "get_pack", "list_docs", "read_doc", "search_docs"}
+    assert "no source code" in tools["get_pack"].description
+    schemas = {n: t.input_schema for n, t in tools.items()}
+    assert set(schemas["read_doc"]["required"]) == {"pack_id", "path"}
+
+
+def test_pack_tools_work(readers, pack_cache):
+    h = make_handlers(*readers, pack_cache)
+    assert not hasattr(h, "read_file") and not hasattr(h, "search_code")
+    out = h.get_pack(DIGEST)
+    assert out["pack_id"] == SNAP_ID and out["manifest"]["content"] == "pack"
+    assert h.list_docs(SNAP_ID)["files"] == ["docs/errors.md"]
+    assert h.read_doc(SNAP_ID, "docs/errors.md")["content"] == "E42: disk full\n"
+    assert h.search_docs(SNAP_ID, "E42")["matches"][0]["line"] == 1
+
+
+def test_pack_tools_not_found_message(readers, pack_cache):
+    h = make_handlers(*readers, pack_cache)
+    unknown = "sha256-" + "c" * 64
+    assert h.get_pack("sha256:" + "f" * 64) == {"error": PACK_MSG}
+    assert h.read_doc(unknown, "x.md") == {"error": PACK_MSG}
+
+
+def test_pack_server_refuses_source_snapshots(readers, cache):
+    # the `cache` fixture's store holds a source snapshot (no content field)
+    pack_view = SnapshotCache(cache._store, cache.root.parent / "other")
+    h = make_handlers(*readers, pack_view)
+    assert h.get_pack(DIGEST) == {"error": PACK_MSG}
+    assert h.read_doc(SNAP_ID, "src/app.py") == {"error": PACK_MSG}
+
+
+def test_content_from_env(monkeypatch):
+    monkeypatch.delenv("SNAPSHOT_CONTENT", raising=False)
+    assert mcp_server.content_from_env() == "pack"
+    monkeypatch.setenv("SNAPSHOT_CONTENT", "source")
+    assert mcp_server.content_from_env() == "source"
+    monkeypatch.setenv("SNAPSHOT_CONTENT", "code")
+    with pytest.raises(ValueError):
+        mcp_server.content_from_env()

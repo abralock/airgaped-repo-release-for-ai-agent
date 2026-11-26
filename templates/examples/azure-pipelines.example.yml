@@ -1,4 +1,5 @@
-# Example: build + push an image, capture its digest, then publish a code snapshot.
+# Example: build + push an image, capture its digest, then publish a support pack: the documents
+# listed in the repo's support-pack.yml, never source code (content: source publishes code).
 # Runs on release tags only, so the image tag is a plain version (v1.4.2), never a commit SHA:
 # the agent can see tags.
 resources:
@@ -36,6 +37,9 @@ stages:
               test -n "$digest"
               echo "pushed $IMAGE_REPOSITORY:$IMAGE_TAG@$digest"
               echo "##vso[task.setvariable variable=imageDigest;isOutput=true]$digest"
+              # Optional SBOM for the pack, if the agent has syft; then add a step
+              # `- publish: sbom.cdx.json` with `artifact: sbom` and set sbomArtifact: sbom below:
+              # syft "$IMAGE_REPOSITORY@$digest" -o cyclonedx-json=sbom.cdx.json
             name: push
             displayName: Build, push and capture the digest
             env:
@@ -51,5 +55,6 @@ stages:
           imageTag: $(imageTag)
           imageDigest: $[ dependencies.Build.outputs['push.imageDigest'] ]
           publisherImage: registry.internal/snapshotkit/publisher:1
+          # sbomArtifact: sbom
           # For a multi-arch build (--platform linux/amd64,linux/arm64), also set:
           # multiArch: true

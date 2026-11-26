@@ -1,5 +1,9 @@
-# Azure DevOps job template: publish a history-free, secret-scanned source snapshot.
+# Azure DevOps job template: publish a secret-scanned support pack (default) or source snapshot.
 # Consume with `- template: snapshot-publish-job.yml@templates` under `jobs:`.
+# content: pack (default) publishes only the documents listed in the repo's support-pack.yml,
+# never source code; content: source publishes the whole history-free source tree.
+# sbomArtifact / sbomFile: a pipeline artifact from an earlier job holding an SBOM (CycloneDX or
+# SPDX JSON), added to the pack as sbom.json.
 # Store credentials (SNAPSHOT_STORE_ENDPOINT, SNAPSHOT_STORE_BUCKET, SNAPSHOT_STORE_ACCESS_KEY,
 # SNAPSHOT_STORE_SECRET_KEY, optional SNAPSHOT_NOTIFY_WEBHOOK) and registry credentials
 # (REGISTRY_USER, REGISTRY_PASSWORD, needed only for multiArch) come from the variable group.
@@ -22,13 +26,25 @@ parameters:
     default: false
   - name: publisherImage
     type: string
+  - name: content
+    type: string
+    default: pack
+    values:
+      - pack
+      - source
+  - name: sbomArtifact
+    type: string
+    default: ""
+  - name: sbomFile
+    type: string
+    default: sbom.cdx.json
   - name: variableGroup
     type: string
     default: snapshot-store
 
 jobs:
   - job: SnapshotPublish
-    displayName: Publish code snapshot
+    displayName: Publish ${{ iif(eq(parameters.content, 'pack'), 'support pack', 'code snapshot') }}
     dependsOn: ${{ parameters.dependsOn }}
     continueOnError: true
     timeoutInMinutes: 30
@@ -50,6 +66,10 @@ jobs:
         ${{ if eq(parameters.withSubmodulesOrLfs, true) }}:
           submodules: recursive
           lfs: true
+      - ${{ if ne(parameters.sbomArtifact, '') }}:
+          - download: current
+            artifact: ${{ parameters.sbomArtifact }}
+            displayName: Download SBOM
       - ${{ if eq(parameters.multiArch, true) }}:
           - script: |
               set -eu
@@ -69,6 +89,8 @@ jobs:
             --repo-dir "$(Build.SourcesDirectory)" \
             --commit $(Build.SourceVersion) \
             --mode ${{ iif(parameters.withSubmodulesOrLfs, 'checkout', 'archive') }} \
+            --content ${{ parameters.content }} \
+            ${{ iif(ne(parameters.sbomArtifact, ''), format('--sbom "$(Pipeline.Workspace)/{0}/{1}"', parameters.sbomArtifact, parameters.sbomFile), '') }} \
             --project "${{ parameters.project }}" \
             --source-platform azure-devops \
             --repo-path "$(Build.Repository.Name)" \
@@ -83,6 +105,7 @@ jobs:
           case "$rc" in
             0) ;;
             10) echo "##vso[task.logissue type=warning]Secrets found; snapshot not published" ;;
+            12) echo "##vso[task.logissue type=warning]Support pack refused: check support-pack.yml (documents only); see the log" ;;
             11) echo "##vso[task.logissue type=warning]Export refused: repo uses submodules or LFS; set withSubmodulesOrLfs: true on this template" ;;
             *) echo "##vso[task.logissue type=warning]Snapshot publish failed (exit $rc); snapshot not published" ;;
           esac

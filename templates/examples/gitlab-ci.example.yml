@@ -1,4 +1,5 @@
-# Example: build + push an image, capture its digest, then publish a code snapshot.
+# Example: build + push an image, capture its digest, then publish a support pack: the documents
+# listed in the repo's support-pack.yml, never source code (SNAPSHOT_CONTENT: source publishes code).
 # Runs on release tags only, so IMAGE_TAG is a plain version (v1.4.2), never a commit SHA:
 # the agent can see tags.
 include:
@@ -36,6 +37,9 @@ build:
       echo "IMAGE_REPOSITORY=$IMAGE_REPOSITORY" > build.env
       echo "IMAGE_TAG=$IMAGE_TAG" >> build.env
       echo "IMAGE_DIGEST=$IMAGE_DIGEST" >> build.env
+    # Optional SBOM for the pack, if the build image has syft (also add
+    # `paths: [sbom.cdx.json]` under artifacts):
+    # - syft "$IMAGE_REPOSITORY@$IMAGE_DIGEST" -o cyclonedx-json=sbom.cdx.json
   artifacts:
     reports:
       dotenv: build.env
@@ -50,5 +54,6 @@ snapshot:
       artifacts: true
   variables:
     SNAPSHOT_PUBLISHER_IMAGE: registry.internal/snapshotkit/publisher:1
+    # SNAPSHOT_SBOM_FILE: sbom.cdx.json
     # For a multi-arch build (--platform linux/amd64,linux/arm64), also set:
     # SNAPSHOT_MULTI_ARCH: "true"

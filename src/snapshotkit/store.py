@@ -6,6 +6,10 @@ from typing import Protocol
 
 from snapshotkit.digests import digest_key
 
+# One bucket per content kind, so the agent's read-only credentials can be limited to
+# the bucket that never holds source code.
+DEFAULT_BUCKETS = {"pack": "support-packs", "source": "code-snapshots"}
+
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
 _WHITESPACE_RE = re.compile(r"\s")
 
@@ -115,10 +119,10 @@ class S3Store:
         )
 
     @classmethod
-    def from_env(cls) -> "S3Store":
+    def from_env(cls, default_bucket: str = DEFAULT_BUCKETS["pack"]) -> "S3Store":
         return cls(
             endpoint_url=os.environ["SNAPSHOT_STORE_ENDPOINT"],
-            bucket=os.environ.get("SNAPSHOT_STORE_BUCKET", "code-snapshots"),
+            bucket=os.environ.get("SNAPSHOT_STORE_BUCKET") or default_bucket,
             access_key=os.environ["SNAPSHOT_STORE_ACCESS_KEY"],
             secret_key=os.environ["SNAPSHOT_STORE_SECRET_KEY"],
         )

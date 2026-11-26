@@ -53,10 +53,24 @@ class SnapshotInfo:
 
 
 class SnapshotCache:
+    """content is what this cache may serve: "pack" (documents) or "source" (code).
+
+    A snapshot whose manifest says otherwise is treated as not found, so a tool in pack
+    mode never serves source even if the store holds some. Manifests without a content
+    field (v0.1.0) are source.
+    """
+
     def __init__(
-        self, store: SnapshotStore, cache_root: Path, max_bytes: int = DEFAULT_MAX_BYTES
+        self,
+        store: SnapshotStore,
+        cache_root: Path,
+        max_bytes: int = DEFAULT_MAX_BYTES,
+        content: str = "pack",
     ) -> None:
+        if content not in ("pack", "source"):
+            raise ValueError(f"invalid content: {content!r}")
         self._store = store
+        self._content = content
         self._root = Path(cache_root)
         self._max_bytes = max_bytes
         self._lock = threading.Lock()
@@ -76,6 +90,10 @@ class SnapshotCache:
     @property
     def max_bytes(self) -> int:
         return self._max_bytes
+
+    @property
+    def content(self) -> str:
+        return self._content
 
     def _index_key(self, ref: str) -> str:
         if DIGEST_RE.fullmatch(ref):
@@ -113,6 +131,8 @@ class SnapshotCache:
         except ValueError:
             raise SnapshotNotFound from None
         manifest = self._load_json(manifest_key(project, digest))
+        if manifest.get("content", "source") != self._content:
+            raise SnapshotNotFound
         snapshot_id = digest_key(digest)
         dest = self._cached(snapshot_id)
         if dest is None:

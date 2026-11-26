@@ -15,7 +15,8 @@ KW = dict(
 def test_round_trip_and_keys():
     m = Manifest(**KW)
     assert Manifest.from_json(m.to_json()) == m
-    assert set(json.loads(m.to_json())) == set(KW) and len(KW) == 11
+    assert set(json.loads(m.to_json())) == set(KW) | {"content"} and len(KW) == 11
+    assert m.content == "source"
 
 
 def test_invalid_values():
@@ -23,3 +24,15 @@ def test_invalid_values():
         Manifest(**{**KW, "source_platform": "github"})
     with pytest.raises(ValueError):
         Manifest(**{**KW, "scan_result": "dirty"})
+
+
+def test_v010_manifest_without_content_reads_as_source():
+    raw = json.dumps(KW).encode()
+    assert Manifest.from_json(raw).content == "source"
+
+
+def test_pack_content_round_trip_and_invalid():
+    m = Manifest(**KW, content="pack")
+    assert Manifest.from_json(m.to_json()).content == "pack"
+    with pytest.raises(ValueError):
+        Manifest(**KW, content="code")

@@ -32,7 +32,7 @@ def mkreq(tmp_path, repo, sha, **kw):
         repo_dir=repo, commit=sha, mode="archive", project="proj", source_platform="gitlab",
         repo_path="g/p", image_repository="reg/app", image_tag="1.0", image_digest=D,
         alias_digests=[A1, A2, A1, D], pipeline_run_url="http://ci/1", gitleaks_config=cfg,
-        gitleaks_ignore=None, workdir=tmp_path / "work",
+        gitleaks_ignore=None, workdir=tmp_path / "work", content="source",
     )
     base.update(kw)
     return PublishRequest(**base)
@@ -181,7 +181,7 @@ def test_main_exit_codes(monkeypatch, result, code, notified):
         return result
 
     monkeypatch.setattr(publish, "publish_snapshot", fake)
-    monkeypatch.setattr(publish.S3Store, "from_env", classmethod(lambda cls: InMemoryStore()))
+    monkeypatch.setattr(publish.S3Store, "from_env", classmethod(lambda cls, **kw: InMemoryStore()))
     monkeypatch.setattr(publish, "send_failure", lambda url, payload: calls.append(payload))
     assert publish.main(ARGS) == code
     assert bool(calls) is notified
@@ -202,7 +202,7 @@ def test_main_platform_manifest(monkeypatch, tmp_path):
         return Outcome.PUBLISHED
 
     monkeypatch.setattr(publish, "publish_snapshot", fake)
-    monkeypatch.setattr(publish.S3Store, "from_env", classmethod(lambda cls: InMemoryStore()))
+    monkeypatch.setattr(publish.S3Store, "from_env", classmethod(lambda cls, **kw: InMemoryStore()))
     assert publish.main([*ARGS, "--alias-digest", A2, "--platform-manifest", str(pm)]) == 0
     assert seen["a"] == [A2, A1]
 
@@ -210,7 +210,7 @@ def test_main_platform_manifest(monkeypatch, tmp_path):
 def test_main_bad_webhook_still_exit_10(monkeypatch):
     monkeypatch.setenv("SNAPSHOT_NOTIFY_WEBHOOK", "hooks.internal/x")
     monkeypatch.setattr(publish, "publish_snapshot", lambda r, s: Outcome.SECRETS_FOUND)
-    monkeypatch.setattr(publish.S3Store, "from_env", classmethod(lambda cls: InMemoryStore()))
+    monkeypatch.setattr(publish.S3Store, "from_env", classmethod(lambda cls, **kw: InMemoryStore()))
     assert publish.main(ARGS) == 10
 
 
@@ -429,3 +429,98 @@ def test_no_warning_for_tags_without_the_sha(tmp_path, make_repo, capsys, tag_of
     publish_snapshot(mkreq(tmp_path, repo, sha, image_tag=tag_of(sha)), InMemoryStore(),
                      scanner=clean_scanner, scanner_version=lambda: "8", now=NOW)
     assert SHA_WARNING not in capsys.readouterr().err
+
+
+# ---------- pack mode (the default) ----------
+
+PACK_FILES = {
+    "support-pack.yml": "include:\n  - docs/support/\n",
+    "docs/support/errors.md": "# Errors\n",
+    "src/app.py": "print(1)\n",
+}
+
+
+def _pack_names(store):
+    with tarfile.open(fileobj=io.BytesIO(store.get(snapshot_key("proj", D))), mode="r:gz") as t:
+        return sorted(m.name for m in t)
+
+
+def test_publish_request_defaults_to_pack():
+    fields = PublishRequest.__dataclass_fields__
+    assert fields["content"].default == "pack"
+
+
+def test_pack_publishes_only_documents(tmp_path, make_repo):
+    seen = {}
+
+    def scanner(tree, config, report, ignore=None):
+        seen["files"] = sorted(str(p.relative_to(tree)) for p in Path(tree).rglob("*") if p.is_file())
+        return ScanResult(True, 0, report)
+
+    out, store, _ = go(tmp_path, make_repo, files=PACK_FILES, scanner=scanner, content="pack")
+    assert out is Outcome.PUBLISHED
+    assert _pack_names(store) == ["docs/support/errors.md"] == seen["files"]
+    assert json.loads(store.get(manifest_key("proj", D)))["content"] == "pack"
+    assert not (tmp_path / "work" / "source.tar.gz").exists()
+
+
+def test_pack_with_sbom(tmp_path, make_repo):
+    sbom = tmp_path / "bom.json"
+    sbom.write_text(json.dumps({"bomFormat": "CycloneDX"}))
+    out, store, _ = go(tmp_path, make_repo, files=PACK_FILES, content="pack", sbom=sbom)
+    assert out is Outcome.PUBLISHED
+    assert _pack_names(store) == ["docs/support/errors.md", "sbom.json"]
+
+
+def test_pack_refused_writes_nothing(tmp_path, make_repo):
+    files = {**PACK_FILES, "support-pack.yml": "include:\n  - src/\n"}
+    out, store, _ = go(tmp_path, make_repo, files=files, content="pack")
+    assert out is Outcome.PACK_REFUSED
+    assert list(store.list_keys("")) == []
+
+
+def test_pack_without_config_refused(tmp_path, make_repo):
+    out, store, _ = go(tmp_path, make_repo, content="pack")
+    assert out is Outcome.PACK_REFUSED and list(store.list_keys("")) == []
+
+
+def test_source_mode_manifest_says_source(tmp_path, make_repo):
+    _, store, _ = go(tmp_path, make_repo)
+    assert json.loads(store.get(manifest_key("proj", D)))["content"] == "source"
+
+
+def test_sbom_rejected_in_source_mode(tmp_path, make_repo):
+    sbom = tmp_path / "bom.json"
+    sbom.write_text("{}")
+    with pytest.raises(ValueError, match="sbom"):
+        go(tmp_path, make_repo, sbom=sbom)
+
+
+@pytest.mark.parametrize(
+    "extra,content,bucket",
+    [([], "pack", "support-packs"), (["--content", "source"], "source", "code-snapshots")],
+)
+def test_main_content_and_default_bucket(monkeypatch, extra, content, bucket):
+    seen = {}
+
+    def fake(req, store):
+        seen["content"] = req.content
+        return Outcome.PUBLISHED
+
+    def from_env(cls, default_bucket):
+        seen["bucket"] = default_bucket
+        return InMemoryStore()
+
+    monkeypatch.setattr(publish, "publish_snapshot", fake)
+    monkeypatch.setattr(publish.S3Store, "from_env", classmethod(from_env))
+    assert publish.main([*ARGS, *extra]) == 0
+    assert seen == {"content": content, "bucket": bucket}
+
+
+def test_main_pack_refused_exit_12(monkeypatch):
+    calls = []
+    monkeypatch.setattr(publish, "publish_snapshot", lambda r, s: Outcome.PACK_REFUSED)
+    monkeypatch.setattr(publish.S3Store, "from_env", classmethod(lambda cls, **kw: InMemoryStore()))
+    monkeypatch.setattr(publish, "send_failure", lambda url, payload: calls.append(payload))
+    assert publish.main(ARGS) == 12
+    assert calls[0]["reason"] == "pack-refused"

@@ -1,4 +1,9 @@
-"""snapshot-publish: export, scan the exact bytes, then upload."""
+"""snapshot-publish: export, scan the exact bytes, then upload.
+
+By default (--content pack) only the documents listed in the repository's
+support-pack.yml are published, never source code. --content source publishes the
+whole history-free source tree, for stores the agent is allowed to read code from.
+"""
 from __future__ import annotations
 
 import argparse
@@ -18,8 +23,10 @@ from snapshotkit.digests import digest_key, platform_digests
 from snapshotkit.export import ExportError, export_from_archive, export_from_checkout
 from snapshotkit.manifest import Manifest
 from snapshotkit.notify import send_failure
+from snapshotkit.pack import PackError, build_pack
 from snapshotkit.scan import gitleaks_version, run_gitleaks
 from snapshotkit.store import (
+    DEFAULT_BUCKETS,
     SnapshotStore,
     S3Store,
     digest_index_key,
@@ -47,6 +54,8 @@ class PublishRequest:
     gitleaks_config: Path
     gitleaks_ignore: Path | None
     workdir: Path
+    content: Literal["pack", "source"] = "pack"
+    sbom: Path | None = None
 
 
 class Outcome(Enum):
@@ -54,6 +63,7 @@ class Outcome(Enum):
     ALREADY_PUBLISHED = "already-published"
     SECRETS_FOUND = "secrets-found"
     EXPORT_REFUSED = "export-refused"
+    PACK_REFUSED = "pack-refused"
 
 
 def _log(msg: str) -> None:
@@ -123,6 +133,10 @@ def publish_snapshot(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Outcome:
     # Validate everything before doing any work.
+    if req.content not in DEFAULT_BUCKETS:
+        raise ValueError(f"invalid content: {req.content!r}")
+    if req.sbom is not None and req.content != "pack":
+        raise ValueError("--sbom is only used with --content pack")
     validate_project(req.project)
     digest_key(req.image_digest)
     aliases: list[str] = []
@@ -138,15 +152,25 @@ def publish_snapshot(
     workdir = Path(req.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     tar_path = workdir / "snapshot.tar.gz"
+    source_tar = workdir / "source.tar.gz" if req.content == "pack" else tar_path
     tree = workdir / "tree"
     try:
         if req.mode == "archive":
-            export_from_archive(req.repo_dir, req.commit, tar_path)
+            export_from_archive(req.repo_dir, req.commit, source_tar)
         else:
-            export_from_checkout(req.repo_dir, tar_path)
+            export_from_checkout(req.repo_dir, source_tar)
     except ExportError as e:
         _log(f"export refused ({e.reason}): {e}")
         return Outcome.EXPORT_REFUSED
+    if req.content == "pack":
+        try:
+            stats = build_pack(source_tar, tar_path, req.sbom)
+        except PackError as e:
+            _log(f"pack refused ({e.reason}): {e}")
+            return Outcome.PACK_REFUSED
+        finally:
+            source_tar.unlink(missing_ok=True)
+        _log(f"pack: {len(stats.files)} document(s)" + (" + SBOM" if stats.sbom else ""))
 
     safe_extract(tar_path, tree)
     result = scanner(
@@ -171,6 +195,7 @@ def publish_snapshot(
         scan_result=(
             "clean-with-reviewed-allowlist" if req.gitleaks_ignore else "clean"
         ),
+        content=req.content,
     )
     index_body = json.dumps(
         {"project": req.project, "snapshot_digest": req.image_digest}
@@ -198,6 +223,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--repo-dir", type=Path, required=True)
     p.add_argument("--commit", default="")
     p.add_argument("--mode", choices=["archive", "checkout"], default="archive")
+    p.add_argument("--content", choices=["pack", "source"], default="pack")
+    p.add_argument("--sbom", type=Path)
     p.add_argument("--project", required=True)
     p.add_argument("--source-platform", required=True, choices=["azure-devops", "gitlab"])
     p.add_argument("--repo-path", required=True)
@@ -218,6 +245,7 @@ _EXIT = {
     Outcome.ALREADY_PUBLISHED: 0,
     Outcome.SECRETS_FOUND: 10,
     Outcome.EXPORT_REFUSED: 11,
+    Outcome.PACK_REFUSED: 12,
 }
 
 
@@ -272,14 +300,17 @@ def main(argv: list[str] | None = None) -> int:
                 gitleaks_config=args.gitleaks_config,
                 gitleaks_ignore=args.gitleaks_ignore,
                 workdir=args.workdir or Path(tmp),
+                content=args.content,
+                sbom=args.sbom,
             )
-            outcome = publish_snapshot(req, S3Store.from_env())
+            store = S3Store.from_env(default_bucket=DEFAULT_BUCKETS[args.content])
+            outcome = publish_snapshot(req, store)
     except Exception as e:  # noqa: BLE001
         _log(f"error: {type(e).__name__}: {e}")
         payload["reason"] = f"error: {type(e).__name__}: {e}"
         send_failure(webhook, payload)
         return 1
-    _log(f"{outcome.value} project={args.project} digest={args.image_digest}")
+    _log(f"{outcome.value} content={args.content} project={args.project} digest={args.image_digest}")
     code = _EXIT[outcome]
     if code:
         payload["reason"] = outcome.value

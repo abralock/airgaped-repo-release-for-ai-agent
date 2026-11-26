@@ -1,6 +1,13 @@
 # Runbook: onboarding a project, a cluster, and the agent
 
-## A. New project (pipeline publishes snapshots)
+## A. New project (pipeline publishes support packs)
+
+0. **Write the support pack** (project team). Add `support-pack.yml` at the repo root listing
+   the documents the agent may read (error catalog, API spec, config reference, release
+   notes, runbooks); see "Support packs and code snapshots" in the README. Only text
+   documents are allowed; anything else matched makes the step exit `12`. Skip this step
+   only if the project publishes code snapshots (`content: source`), which needs approval
+   for the agent to read code.
 
 1. **Create the writer policy and user** (store admin). The script prints a policy that
    allows `s3:PutObject` only on `snapshots/<project>/*` and `index/*` (no read, no list,
@@ -8,15 +15,16 @@
 
    ```sh
    deploy/store/make-writer-policy.sh my-service > /tmp/my-service-writer.json
+   # code snapshots instead: deploy/store/make-writer-policy.sh my-service code-snapshots
    ```
 
    Create the policy in your store from that JSON, create a user for the project, attach
    the policy, and issue an access key and secret key. (MinIO: `mc admin policy create`,
    `mc admin user add`, `mc admin policy attach`; other S3 stores have equivalents.)
-   The bucket is `code-snapshots`: every policy in `deploy/store/` hard-codes it, so
-   `SNAPSHOT_STORE_BUCKET` must be `code-snapshots` everywhere (or edit the policies to
-   match). The tool-reader and retention-admin policies are in
-   `deploy/store/policies/` and are used by section C, not by pipelines.
+   The bucket is `support-packs` for packs and `code-snapshots` for code snapshots; the
+   policy is printed for one bucket, so `SNAPSHOT_STORE_BUCKET` must name that bucket
+   everywhere. The tool-reader and retention-admin policies (`deploy/store/make-policy.sh`)
+   are used by section C, not by pipelines.
 
 2. **Add the variable group (Azure DevOps) or CI/CD variables (GitLab).**
    - Azure DevOps: a variable group (default name `snapshot-store`, override with the
@@ -36,12 +44,14 @@
      `- template: azure-devops/snapshot-publish-job.yml@templates` with parameters
      `dependsOn`, `project`, `imageRepository`, `imageTag`, `imageDigest`
      (e.g. `$[ dependencies.Build.outputs['push.imageDigest'] ]`), `publisherImage`, and optionally
+     `content` (`pack`, the default, or `source`), `sbomArtifact` / `sbomFile`,
      `withSubmodulesOrLfs`, `multiArch`, `variableGroup`.
    - GitLab (`gitlab-ci.example.yml`): `include` the file
      `gitlab/snapshot-publish.gitlab-ci.yml` and add a job `extends: .snapshot-publish`
      with `needs` on the build job. The build job must export `IMAGE_REPOSITORY`,
      `IMAGE_TAG` and `IMAGE_DIGEST` (dotenv artifact). Set `SNAPSHOT_PUBLISHER_IMAGE`;
-     optionally `SNAPSHOT_PROJECT` (default `$CI_PROJECT_PATH_SLUG`, e.g.
+     optionally `SNAPSHOT_CONTENT` (`pack`, the default, or `source`), `SNAPSHOT_SBOM_FILE`,
+     `SNAPSHOT_PROJECT` (default `$CI_PROJECT_PATH_SLUG`, e.g.
      `group-sub-my-service`). Whatever its value, it must match `^[a-z0-9][a-z0-9._-]{0,99}$`
      and equal the project name the writer policy was made for in step 1, or the upload is
      denied.
@@ -70,9 +80,10 @@
      files are skipped).
 
 5. **Run the pipeline and check exit 0.** The publish step logs
-   `snapshot-publish: published project=... digest=sha256:...`. Exit `10` = secrets found,
-   `11` = export refused (step 4), anything else = read the log. Then ask the agent for
-   `get_snapshot` on the new digest.
+   `snapshot-publish: published content=pack project=... digest=sha256:...`. Exit `10` =
+   secrets found, `11` = export refused (step 4), `12` = support pack refused (step 0; the
+   log names the file), anything else = read the log. Then ask the agent for `get_pack`
+   (or `get_snapshot` in source mode) on the new digest.
 
 ## B. New production cluster
 
@@ -183,11 +194,15 @@ credential schedule and whenever someone with access leaves.
      names (gitleaks `x64`/`arm64`, crane `x86_64`/`arm64`). Set the matching
      `*_SHA256_AMD64` / `*_SHA256_ARM64` values; the build fails if one is empty.
    - `BASE_IMAGE` points at the internal registry's Python image.
-2. **Store users.** Create a read-only user with `deploy/store/policies/tool-reader.json`
-   and an admin user with `retention-admin.json`. Create Secrets in `code-snapshots` with
+2. **Store users.** Print the policies with `deploy/store/make-policy.sh tool-reader` and
+   `deploy/store/make-policy.sh retention-admin` (bucket `support-packs`; add
+   `code-snapshots` as a second argument for source mode), then create a read-only user and
+   an admin user with them. The reader then cannot read code at all. Create Secrets in
+   `code-snapshots` with
    the keys `SNAPSHOT_STORE_ENDPOINT`, `SNAPSHOT_STORE_BUCKET`, `SNAPSHOT_STORE_ACCESS_KEY`,
    `SNAPSHOT_STORE_SECRET_KEY`: `snapshot-store-reader` (used by `snapshot-mcp`) and
-   `snapshot-store-admin` (used by `snapshot-retention`).
+   `snapshot-store-admin` (used by `snapshot-retention`). `SNAPSHOT_STORE_BUCKET` is
+   `support-packs`. (The namespace is still called `code-snapshots`.)
 3. **Reconcile the agent's existing NetworkPolicies** before applying
    `networkpolicy-agent.yaml` (`agent-egress`). Policies are a union of allows, so list
    every policy that selects the agent pods:
@@ -217,19 +232,27 @@ credential schedule and whenever someone with access leaves.
    (including Azure DevOps and GitLab) is unreachable from the agent only if no other
    NetworkPolicy allows wider egress for these pods (step 3), and only on a CNI that
    enforces NetworkPolicy.
-5. **Register the tool with the agent** as an MCP server at that URL. Tools:
-   `find_deployed_version(namespace, workload, cluster?)`, `get_snapshot(ref)`,
-   `list_files(snapshot_id, subdir?)`, `read_file(snapshot_id, path)`,
-   `search_code(snapshot_id, pattern, glob?)`.
-6. **System prompt.** Tell the agent, in its system prompt:
+5. **Register the tool with the agent** as an MCP server at that URL. Tools in pack mode
+   (`SNAPSHOT_CONTENT=pack`, the default in `tool-deployment.yaml`):
+   `find_deployed_version(namespace, workload, cluster?)`, `get_pack(ref)`,
+   `list_docs(pack_id, subdir?)`, `read_doc(pack_id, path)`,
+   `search_docs(pack_id, pattern, glob?)`. In source mode (`SNAPSHOT_CONTENT=source`,
+   bucket `code-snapshots`): `get_snapshot(ref)`, `list_files(snapshot_id, subdir?)`,
+   `read_file(snapshot_id, path)`, `search_code(snapshot_id, pattern, glob?)` instead.
+6. **System prompt.** Tell the agent, in its system prompt (pack mode):
 
-   > To answer questions about the code that is running in production, first call
-   > `find_deployed_version` for the namespace and workload, then call `get_snapshot` with
-   > the digest it returns, then browse with `list_files`, `read_file` and `search_code`.
-   > If more than one digest is returned, a rollout is in progress: say so. If a cluster
-   > is listed under errors, say its version could not be checked. If there is no snapshot,
-   > reply exactly "No snapshot available for this version." Never guess, and never answer
-   > from the code of a different version.
+   > To answer questions about what is running in production, first call
+   > `find_deployed_version` for the namespace and workload, then call `get_pack` with
+   > the digest it returns, then read with `list_docs`, `read_doc` and `search_docs`: the
+   > error catalog, API spec, config reference, release notes, runbooks and SBOM for that
+   > release. If more than one digest is returned, a rollout is in progress: say so. If a
+   > cluster is listed under errors, say its version could not be checked. If there is no
+   > pack, reply exactly "No support pack available for this version." If the documents do
+   > not answer the question, say so and suggest escalating to L2. Never guess, and never
+   > answer from the documents of a different version.
+
+   In source mode, use `get_snapshot`, `list_files`, `read_file` and `search_code`, and
+   "No snapshot available for this version."
 
 7. **Retention** runs daily at 03:00 (`snapshot-retention` CronJob). It keeps a snapshot if it
    is deployed anywhere, among the 20 newest for its project, or younger than 90 days. Exit
@@ -240,13 +263,14 @@ credential schedule and whenever someone with access leaves.
 ## Two stores with a one-way gap
 
 If the CI zone and production cannot share a bucket, move snapshots across with a bundle.
+The examples below use the `support-packs` bucket; for code snapshots read `code-snapshots`.
 Both commands read the store from the `SNAPSHOT_STORE_*` env vars of the zone they run in:
 
 - `export` needs **read and list** on the CI-side store (`s3:GetObject` on
-  `code-snapshots/*`, `s3:ListBucket` on `code-snapshots`): a user with
-  `deploy/store/policies/tool-reader.json` on that store.
+  `support-packs/*`, `s3:ListBucket` on `support-packs`): a user with the
+  `deploy/store/make-policy.sh tool-reader` policy on that store.
 - `import` needs **write** on the production-side store (`s3:PutObject` on
-  `code-snapshots/snapshots/*` and `code-snapshots/index/*`): a dedicated transfer-import
+  `support-packs/snapshots/*` and `support-packs/index/*`): a dedicated transfer-import
   user there, not a pipeline writer (those are scoped to one project) and not the tool or
   retention user.
 

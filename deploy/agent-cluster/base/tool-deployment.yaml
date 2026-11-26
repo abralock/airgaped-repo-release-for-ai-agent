@@ -36,6 +36,10 @@ spec:
               value: /etc/snapshotkit/clusters/clusters.yaml
             - name: SNAPSHOT_CACHE_DIR
               value: /cache
+            # pack: the agent reads support packs (documents only). source: code snapshots;
+            # use only where the agent is allowed to read code, with the code-snapshots bucket.
+            - name: SNAPSHOT_CONTENT
+              value: pack
           envFrom:
             - secretRef:
                 name: snapshot-store-reader

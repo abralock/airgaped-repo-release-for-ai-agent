@@ -11,7 +11,13 @@ from snapshotkit.store import (
     snapshot_key,
     tag_index_key,
 )
-from snapshotkit.snapshots import SnapshotCache, SnapshotNotFound
+from functools import partial
+
+from snapshotkit.snapshots import SnapshotCache as _SnapshotCache
+from snapshotkit.snapshots import SnapshotNotFound
+
+# These tests use v0.1.0-style manifests (no content field), i.e. source snapshots.
+SnapshotCache = partial(_SnapshotCache, content="source")
 from snapshotkit.tarball import Entry, write_normalized_targz
 
 PRIMARY = "sha256:" + "a" * 64
@@ -264,3 +270,43 @@ def test_index_digest_with_trailing_newline_not_found(cache, store):
     store.put(digest_index_key(ALIAS), _index(digest=PRIMARY + "\n"))
     with pytest.raises(SnapshotNotFound):
         cache.get_snapshot(ALIAS)
+
+
+# ---------- content check ----------
+
+
+def _content_store(tmp_path, manifest: dict):
+    s = InMemoryStore()
+    tar = tmp_path / "c.tar.gz"
+    write_normalized_targz([Entry("docs/errors.md", 0o644, b"# E\n")], tar)
+    s.put(snapshot_key("proj", PRIMARY), tar.read_bytes())
+    s.put(manifest_key("proj", PRIMARY), json.dumps(manifest).encode())
+    s.put(digest_index_key(PRIMARY), _index())
+    return s
+
+
+def test_cache_defaults_to_pack_and_serves_packs(tmp_path):
+    cache = _SnapshotCache(_content_store(tmp_path, {"content": "pack"}), tmp_path / "c")
+    assert cache.content == "pack"
+    assert (cache.get_snapshot(PRIMARY).path / "docs" / "errors.md").exists()
+
+
+@pytest.mark.parametrize("manifest", [{"content": "source"}, {"project": "proj"}])
+def test_pack_cache_never_serves_source(tmp_path, manifest):
+    cache = _SnapshotCache(_content_store(tmp_path, manifest), tmp_path / "c")
+    with pytest.raises(SnapshotNotFound):
+        cache.get_snapshot(PRIMARY)
+    with pytest.raises(SnapshotNotFound):
+        cache.path_for(PRIMARY_ID)
+    assert not (tmp_path / "c" / PRIMARY_ID).exists()
+
+
+def test_source_cache_does_not_serve_packs(tmp_path):
+    cache = _SnapshotCache(_content_store(tmp_path, {"content": "pack"}), tmp_path / "c", content="source")
+    with pytest.raises(SnapshotNotFound):
+        cache.get_snapshot(PRIMARY)
+
+
+def test_invalid_cache_content(tmp_path):
+    with pytest.raises(ValueError):
+        _SnapshotCache(InMemoryStore(), tmp_path / "c", content="code")

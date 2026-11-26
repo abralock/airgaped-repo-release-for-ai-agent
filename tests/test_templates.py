@@ -29,7 +29,11 @@ def _script_text(job):
 def test_ado_parameters():
     params = {p["name"]: p for p in _load(ADO)["parameters"]}
     assert set(params) == {"dependsOn", "project", "imageRepository", "imageTag", "imageDigest",
-                           "withSubmodulesOrLfs", "multiArch", "publisherImage", "variableGroup"}
+                           "withSubmodulesOrLfs", "multiArch", "publisherImage", "variableGroup",
+                           "content", "sbomArtifact", "sbomFile"}
+    assert params["content"]["default"] == "pack"
+    assert params["content"]["values"] == ["pack", "source"]
+    assert params["sbomArtifact"]["default"] == ""
     assert params["withSubmodulesOrLfs"]["default"] is False
     assert params["multiArch"]["default"] is False
     assert params["variableGroup"]["default"] == "snapshot-store"
@@ -88,12 +92,24 @@ def test_gitlab_job():
     header = GL.read_text().split(".snapshot-publish:")[0]
     assert "^[a-z0-9][a-z0-9._-]{0,99}$" in header and "make-writer-policy.sh" in header
     assert job["variables"]["SNAPSHOT_MULTI_ARCH"] == "false"
+    assert job["variables"]["SNAPSHOT_CONTENT"] == "pack"
+    assert job["variables"]["SNAPSHOT_SBOM_FILE"] == ""
     assert "SNAPSHOT_PUBLISHER_IMAGE" in GL.read_text()
     assert job["image"] == "$SNAPSHOT_PUBLISHER_IMAGE"
     text = "\n".join(job["script"])
     for frag in ["--source-platform gitlab", '--commit "$CI_COMMIT_SHA"', '--repo-path "$CI_PROJECT_PATH"',
-                 '--pipeline-run-url "$CI_PIPELINE_URL"', "safe.directory", "crane manifest", "IMAGE_DIGEST"]:
+                 '--pipeline-run-url "$CI_PIPELINE_URL"', "safe.directory", "crane manifest", "IMAGE_DIGEST",
+                 '--content "$SNAPSHOT_CONTENT"', "--sbom $SNAPSHOT_SBOM_FILE", "12) echo"]:
         assert frag in text
+
+
+def test_ado_content_and_sbom():
+    text = _script_text(_ado_job())
+    assert "--content ${{ parameters.content }}" in text
+    assert "--sbom" in text and "parameters.sbomArtifact" in text
+    assert re.search(r"12\)[^;]*##vso\[task.logissue type=warning\]Support pack refused", text)
+    raw = ADO.read_text()
+    assert re.search(r"if ne\(parameters\.sbomArtifact, ''\) \}\}:\s+- download: current", raw)
 
 
 def test_no_literal_secret_key():

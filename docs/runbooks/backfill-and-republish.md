@@ -7,9 +7,15 @@ credentials issued by a store admin** (a user with the policy printed by
 The agent, the MCP tool and the retention job never run these steps and never hold
 Azure DevOps or GitLab credentials.
 
+"Snapshot" here means whatever the project publishes: by default a support pack (the
+documents in the repo's `support-pack.yml` at that commit, bucket `support-packs`), or a
+code snapshot with `--content source` (bucket `code-snapshots`). Use the same content and
+bucket as the project's pipeline.
+
 Exit codes of `snapshot-publish`: `0` published or already published, `10` secrets
 found (nothing published), `11` export refused (repo uses submodules or LFS; use
-`--mode checkout`), `1` any other error (nothing published).
+`--mode checkout`), `12` support pack refused (no `support-pack.yml` at that commit, or it
+matches a non-document), `1` any other error (nothing published).
 
 Store environment variables (read by `snapshot-publish`, `snapshot-alias`,
 `snapshot-mcp`, `snapshot-retention`):
@@ -17,7 +23,7 @@ Store environment variables (read by `snapshot-publish`, `snapshot-alias`,
 | Variable | Meaning |
 | --- | --- |
 | `SNAPSHOT_STORE_ENDPOINT` | S3 endpoint URL (required) |
-| `SNAPSHOT_STORE_BUCKET` | bucket, default `code-snapshots` |
+| `SNAPSHOT_STORE_BUCKET` | bucket, default `support-packs` (`code-snapshots` with `--content source`) |
 | `SNAPSHOT_STORE_ACCESS_KEY` / `SNAPSHOT_STORE_SECRET_KEY` | credentials (required) |
 | `SNAPSHOT_NOTIFY_WEBHOOK` | optional; failures are POSTed here |
 
@@ -99,8 +105,8 @@ deployed before the project was onboarded, or the pipeline's publish step failed
      `image:tag` at this snapshot. Pass the tag the running digest actually carries;
      if that tag has since moved to a newer build, the tag entry will point at the
      backfilled (older) snapshot until the next pipeline run rewrites it. The agent
-     resolves by digest, so this affects only tag-based `get_snapshot` refs.
-   - Expected: stderr ends with `snapshot-publish: published project=my-service digest=sha256:...`
+     resolves by digest, so this affects only tag-based `get_pack` / `get_snapshot` refs.
+   - Expected: stderr ends with `snapshot-publish: published content=pack project=my-service digest=sha256:...`
      and exit `0`. `already-published` (also exit `0`) means a snapshot for that digest
      already exists; snapshots are write-once per digest and are not replaced.
 
@@ -110,8 +116,8 @@ deployed before the project was onboarded, or the pipeline's publish step failed
    rm -rf "$CLONE"
    ```
 
-6. **Confirm.** Ask the agent `get_snapshot` for the digest (or `image:tag`); it
-   should return a `snapshot_id` and a manifest with `scan_result: clean`.
+6. **Confirm.** Ask the agent `get_pack` (or `get_snapshot` in source mode) for the digest
+   (or `image:tag`); it should return an id and a manifest with `scan_result: clean`.
 
 ### Running from the venv instead of the container
 
@@ -183,7 +189,7 @@ code; that is not this runbook. If it is a false positive:
    The manifest then records `scan_result: clean-with-reviewed-allowlist`. The scan still
    runs on the exact bytes being uploaded; only the reviewed fingerprints are skipped.
    Since the failed run published nothing, the digest key is free and the write succeeds.
-4. **Delete the clone** and confirm with `get_snapshot` as above.
+4. **Delete the clone** and confirm as above.
 
 Troubleshooting:
 
