@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "snapshotkit: History-Free Code Snapshots",
+    "title": "snapshotkit: Support Packs for the AI Agent",
     "output": "docs/architecture/snapshotkit-architecture.html",
     "locale": "en",
     "quality_profile": "showcase",
@@ -10,7 +10,7 @@
       "url": "https://github.com/abralock/airgaped-repo-release-for-ai-agent.git",
       "provider": "github",
       "link_mode": "web",
-      "revision": "41be57bf56c7278c43ae269395131c19ac82a2a6"
+      "revision": "139ac72cdf117ec35c70c9e12cbd8b74506dd4ed"
     }
   },
   "components": [
@@ -18,7 +18,7 @@
       "id": "build",
       "type": "backend",
       "label": "Build & push image",
-      "sublabel": "your CI step \u00b7 emits digest",
+      "sublabel": "your CI step · emits digest",
       "tag": "existing job",
       "pos": [
         270,
@@ -31,14 +31,14 @@
       "sources": [
         {
           "path": "templates/examples/gitlab-ci.example.yml",
-          "line": 16,
-          "end_line": 41,
+          "line": 17,
+          "end_line": 45,
           "label": "GitLab build job (IMAGE_DIGEST)"
         },
         {
           "path": "templates/examples/azure-pipelines.example.yml",
-          "line": 26,
-          "end_line": 52,
+          "line": 27,
+          "end_line": 49,
           "label": "ADO build job (imageDigest)"
         }
       ]
@@ -59,8 +59,8 @@
       "sources": [
         {
           "path": "templates/gitlab/snapshot-publish.gitlab-ci.yml",
-          "line": 25,
-          "end_line": 31,
+          "line": 34,
+          "end_line": 38,
           "label": "crane manifest (multi-arch)"
         },
         {
@@ -75,7 +75,7 @@
       "id": "repo",
       "type": "external",
       "label": "Source repos",
-      "sublabel": "Azure DevOps \u00b7 GitLab",
+      "sublabel": "Azure DevOps · GitLab",
       "pos": [
         40,
         180
@@ -87,14 +87,14 @@
       "sources": [
         {
           "path": "templates/gitlab/snapshot-publish.gitlab-ci.yml",
-          "line": 13,
-          "end_line": 24,
+          "line": 18,
+          "end_line": 29,
           "label": "GitLab hidden job"
         },
         {
           "path": "templates/azure-devops/snapshot-publish-job.yml",
-          "line": 65,
-          "end_line": 80,
+          "line": 85,
+          "end_line": 113,
           "label": "ADO job step"
         }
       ]
@@ -103,7 +103,7 @@
       "id": "publish",
       "type": "backend",
       "label": "snapshot-publish",
-      "sublabel": "export + denylist",
+      "sublabel": "export · docs only",
       "tag": "publisher image",
       "pos": [
         270,
@@ -116,21 +116,21 @@
       "sources": [
         {
           "path": "src/snapshotkit/publish.py",
-          "line": 118,
-          "end_line": 184,
+          "line": 128,
+          "end_line": 209,
           "label": "publish_snapshot"
         },
         {
-          "path": "src/snapshotkit/export.py",
-          "line": 67,
-          "end_line": 119,
-          "label": "git archive tree export"
+          "path": "src/snapshotkit/pack.py",
+          "line": 121,
+          "end_line": 160,
+          "label": "build_pack: support-pack.yml"
         },
         {
-          "path": "src/snapshotkit/denylist.py",
-          "line": 8,
-          "end_line": 15,
-          "label": "denylist"
+          "path": "src/snapshotkit/pack.py",
+          "line": 31,
+          "end_line": 35,
+          "label": "document types only"
         }
       ]
     },
@@ -156,8 +156,8 @@
         },
         {
           "path": "src/snapshotkit/publish.py",
-          "line": 151,
-          "end_line": 158,
+          "line": 175,
+          "end_line": 182,
           "label": "scan before upload"
         }
       ]
@@ -165,8 +165,8 @@
     {
       "id": "store",
       "type": "database",
-      "label": "Snapshot store",
-      "sublabel": "write-once \u00b7 per project",
+      "label": "Pack store",
+      "sublabel": "support-packs · write-once",
       "pos": [
         540,
         180
@@ -178,15 +178,15 @@
       "sources": [
         {
           "path": "src/snapshotkit/store.py",
-          "line": 19,
-          "end_line": 48,
-          "label": "object keys: snapshots/ and index/"
+          "line": 9,
+          "end_line": 11,
+          "label": "one bucket per content"
         },
         {
           "path": "src/snapshotkit/store.py",
-          "line": 87,
-          "end_line": 140,
-          "label": "S3Store put_new If-None-Match"
+          "line": 130,
+          "end_line": 141,
+          "label": "put_new If-None-Match"
         },
         {
           "path": "deploy/store/policies/pipeline-writer.template.json",
@@ -199,8 +199,8 @@
     {
       "id": "cache",
       "type": "database",
-      "label": "Snapshot cache",
-      "sublabel": "emptyDir \u00b7 LRU 4 GiB",
+      "label": "Pack cache",
+      "sublabel": "content-checked · LRU",
       "pos": [
         760,
         40
@@ -212,14 +212,14 @@
       "sources": [
         {
           "path": "src/snapshotkit/snapshots.py",
-          "line": 55,
-          "end_line": 120,
-          "label": "SnapshotCache"
+          "line": 122,
+          "end_line": 141,
+          "label": "refuses non-pack manifests"
         },
         {
           "path": "deploy/agent-cluster/base/tool-deployment.yaml",
-          "line": 82,
-          "end_line": 83,
+          "line": 85,
+          "end_line": 87,
           "label": "5Gi emptyDir"
         }
       ]
@@ -228,7 +228,7 @@
       "id": "tool",
       "type": "backend",
       "label": "snapshot-mcp",
-      "sublabel": "MCP tools \u00b7 no git",
+      "sublabel": "pack tools · no code",
       "tag": "tool image",
       "pos": [
         760,
@@ -241,21 +241,21 @@
       "sources": [
         {
           "path": "src/snapshotkit/mcp_server.py",
-          "line": 62,
-          "end_line": 141,
-          "label": "5 MCP tools"
+          "line": 83,
+          "end_line": 173,
+          "label": "get_pack, list/read/search_docs"
         },
         {
           "path": "src/snapshotkit/files.py",
           "line": 27,
           "end_line": 37,
-          "label": "paths confined to snapshot"
+          "label": "paths confined to the pack"
         },
         {
           "path": "deploy/agent-cluster/base/tool-deployment.yaml",
-          "line": 1,
-          "end_line": 41,
-          "label": "Deployment"
+          "line": 37,
+          "end_line": 44,
+          "label": "SNAPSHOT_CONTENT=pack"
         }
       ]
     },
@@ -298,7 +298,7 @@
       "id": "clusters",
       "type": "cloud",
       "label": "Production clusters",
-      "sublabel": "pods \u00b7 read-only RBAC",
+      "sublabel": "pods · read-only RBAC",
       "pos": [
         760,
         470
@@ -345,7 +345,7 @@
         {
           "path": "README.md",
           "line": 3,
-          "end_line": 9,
+          "end_line": 13,
           "label": "purpose"
         }
       ]
@@ -354,7 +354,7 @@
       "id": "agent",
       "type": "frontend",
       "label": "AI agent",
-      "sublabel": "existing \u00b7 egress-limited",
+      "sublabel": "existing · egress-limited",
       "tag": "ai-agent ns",
       "pos": [
         1010,
@@ -388,7 +388,7 @@
     },
     {
       "kind": "security-group",
-      "label": "code-snapshots ns \u00b7 default-deny",
+      "label": "code-snapshots ns · default-deny",
       "wraps": [
         "cache",
         "tool",
@@ -413,7 +413,7 @@
     {
       "from": "repo",
       "to": "publish",
-      "label": "git archive",
+      "label": "listed docs",
       "variant": "emphasis"
     },
     {
@@ -448,7 +448,7 @@
     {
       "from": "tool",
       "to": "store",
-      "label": "GET by digest"
+      "label": "GET pack by digest"
     },
     {
       "from": "tool",
@@ -482,9 +482,9 @@
       "dot": "rose",
       "title": "What the agent never sees",
       "items": [
-        "No .git, history, authors or commit SHA: only the tree of one commit",
-        "Denylisted files (.env, keys, PDFs, archives) are dropped before the scan",
-        "Agent egress allows only snapshot-mcp, DNS and the model endpoint"
+        "No source code: a pack holds only the documents in support-pack.yml, plus an SBOM",
+        "No .git, history, authors or commit SHA; denylisted files dropped before the scan",
+        "Its store user reads only the support-packs bucket; egress allows only snapshot-mcp, DNS and the model"
       ]
     },
     {
@@ -492,8 +492,8 @@
       "title": "Fail-closed publishing",
       "items": [
         "Secrets found: exit 10, nothing uploaded",
-        "Submodules or LFS in archive mode: exit 11, use checkout mode",
-        "Snapshots and digest index are write-once; only tag index can move"
+        "Code, binary or link in support-pack.yml: exit 12, nothing uploaded",
+        "Submodules or LFS in archive mode: exit 11, use checkout mode"
       ]
     },
     {
@@ -502,8 +502,8 @@
       "items": [
         "Build pushes image:tag; the registry computes its sha256 digest",
         "CI hands tag and digest to snapshot-publish; multi-arch adds per-platform digests as aliases",
-        "The snapshot is filed under the digest; the tag index allows lookup by version",
-        "Pods report the digest in imageID, so the agent reads the code that is actually running"
+        "The pack is filed under the digest; the tag index allows lookup by version",
+        "Pods report the digest in imageID, so the agent reads the release that is actually running"
       ]
     },
     {
@@ -511,17 +511,18 @@
       "title": "Lookup and lifecycle",
       "items": [
         "Retention aborts if any cluster is unreachable or reports zero digests",
-        "Separate CI and prod networks: snapshot-transfer carries a one-way, sha256-checked bundle"
+        "Separate CI and prod networks: snapshot-transfer carries a one-way, sha256-checked bundle",
+        "Code snapshots stay optional, off by default: content source, code-snapshots bucket"
       ]
     },
     {
       "dot": "emerald",
-      "title": "Snapshot store layout",
+      "title": "Pack store layout",
       "items": [
-        "snapshots/<project>/sha256-\u2026.tar.gz: the code, file named by the digest",
-        "snapshots/<project>/sha256-\u2026.json: details, including the tag (1.4.2)",
-        "index/digest/sha256-\u2026.json: digest \u2192 snapshot, one per platform digest",
-        "index/tag/<image>/1.4.2.json: version \u2192 digest; the only entry that can move"
+        "snapshots/<project>/sha256-….tar.gz: the documents, file named by the digest",
+        "snapshots/<project>/sha256-….json: details: tag (1.4.2), content, scan result",
+        "index/digest/sha256-….json: digest → pack, one per platform digest",
+        "index/tag/<image>/1.4.2.json: version → digest; the only entry that can move"
       ]
     }
   ]
