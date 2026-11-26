@@ -9,6 +9,3 @@ docs/architecture/*.finalize.json
 docs/architecture/*.finalize-summary.json
 docs/architecture/*.browser-check.json
 docs/architecture/*.delivery.json
-
-# project-local archify install (third-party, ~22 MB; see CLAUDE.md)
-.claude/skills/archify/
